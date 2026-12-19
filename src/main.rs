@@ -1,7 +1,7 @@
 use serenity::all::{
     Client, Command, CommandOptionType, Context, CreateCommand, CreateCommandOption,
     CreateInteractionResponse, CreateInteractionResponseMessage, EventHandler, GatewayIntents,
-    InstallationContext, Interaction, InteractionContext, Message, Ready,
+    InstallationContext, Interaction, InteractionContext, Mentionable, Message, Ready,
 };
 struct Handler;
 #[serenity::async_trait]
@@ -44,7 +44,7 @@ impl EventHandler for Handler {
             return;
         }
         let mut seconds: Option<u64> = None;
-        let mut note = String::from("Timer");
+        let mut note = String::from("idk..");
         for option in &command.data.options {
             match option.name.as_str() {
                 "seconds" => seconds = option.value.as_i64().map(|v| v as u64),
@@ -61,7 +61,7 @@ impl EventHandler for Handler {
         };
         let ack = CreateInteractionResponseMessage::new()
             .content(format!("Timer set for umm... {seconds} seconds!!! cause of {note}"))
-            .ephemeral(true);
+            .ephemeral(false);
         if let Err(e) = command
             .create_response(&ctx.http, CreateInteractionResponse::Message(ack))
             .await
@@ -75,7 +75,10 @@ impl EventHandler for Handler {
         };
         let http = ctx.http.clone();
         let user_id = command.user.id;
-        let text = format!("Time's up! B-baka!! ur {note} is due");
+        let text = format!(
+            "Time's up! {} you b-baka!! ur {note} is due",
+            command.user.mention()
+        );
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
             let result = match channel_target {
@@ -95,11 +98,33 @@ impl EventHandler for Handler {
         if msg.author.bot {
             return;
         }
-        if msg.content == "demoncat" {
+        let content = msg.content.to_lowercase();
+
+        // True if the message contains `word` as a whole word (punctuation ignored).
+        let has_word = |word: &str| {
+            content
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|piece| piece == word)
+        };
+
+        if has_word("demoncat") {
             if let Err(e) = msg.channel_id.say(&ctx.http, "THE ONE AND ONLY! :3").await {
                 eprintln!("Couldn't send the message :< {e}");
             }       
+        } else if has_word("xii") {
+            if let Err(e) = msg.channel_id.say(&ctx.http, "OMG THE GOAT XIII KYAAA THE BEST EVER NEVER TO BE REPLACED BY ANYONEEEE").await {
+                eprintln!("Couldn't send the message :< {e}");
+            }       
+        } else if has_word("fempid") {
+            if let Err(e) = msg.channel_id.say(&ctx.http, "AWWWHHH CUTE PUPPYYY *pet pet*").await {
+                eprintln!("Couldn't send the message :< {e}");
+            }       
+        } else if has_word("hi") {
+            if let Err(e) = msg.channel_id.say(&ctx.http, "HAIII HRUUU").await {
+                eprintln!("Couldn't send the message :< {e}");
+            }       
         }
+
         if msg.content == "$ping" {
             if let Err(e) = msg.channel_id.say(&ctx.http, "PONG!!").await {
                 eprintln!("Couldn't send the message :< {e}");
@@ -151,7 +176,9 @@ impl EventHandler for Handler {
 async fn main() {
     dotenvy::dotenv().ok();
     let token = std::env::var("DISCORD_TOKEN").expect("DISCORD_TOKEN not set");
-    let intents = GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT;
+    let intents = GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_MESSAGES
+        | GatewayIntents::MESSAGE_CONTENT;
     let mut client = Client::builder(&token, intents)
         .event_handler(Handler)
         .await
