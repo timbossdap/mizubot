@@ -18,12 +18,15 @@ impl EventHandler for Handler {
         let Interaction::Command(command) = interaction else {
             return;
         };
+        update_stats(|stats| stats.commands += 1);
         let result = match command.data.name.as_str() {
             "ping" => handle_ping(&ctx, &command).await,
             "mizuena" => handle_mizuena(&ctx, &command).await,
             "timer" | "reminder" => handle_timer(&ctx, &command).await,
             "rip" => handle_rip(&ctx, &command).await,
             "explode" => handle_explode(&ctx, &command).await,
+            "tomato" => handle_tomato(&ctx, &command).await,
+            "uses" => handle_uses(&ctx, &command).await,
             _ => return,
         };
         result.unwrap();
@@ -40,6 +43,7 @@ impl EventHandler for Handler {
         };
         if let Some(reactor) = REACTORS.iter().find(|r| has_word(r.trigger)) {
             let _ = msg.channel_id.say(&ctx.http, reactor.reply).await;
+            update_stats(|stats| stats.reactions += 1);
         }
 
         if msg.content == "$ping" {
@@ -104,6 +108,7 @@ const fn new_reactor(trigger: &'static str, reply: &'static str) -> Reactor {
     Reactor { trigger, reply }
 }
 const REACTORS: &[Reactor] = &[
+    new_reactor("mizu5", "NO PLEASE... don't mention it..."),
     new_reactor("hru", "I'M GREAT TY WBU?"),
     new_reactor("wbu", "I SAID I'M GREATT WBU?"),
     new_reactor("demoncat", "THE ONE AND ONLY! :3"),
@@ -112,7 +117,7 @@ const REACTORS: &[Reactor] = &[
         "OMG THE GOAT XIII KYAAA THE BEST EVER NEVER TO BE REPLACED BY ANYONEEEE",
     ),
     new_reactor("fempid", "AWWWHHH CUTE PUPPYYY *pet pet*"),
-    new_reactor("hi", "HAIII HRUUU"),
+    new_reactor("hi", "HAIIIHAII HRUUU"),
     new_reactor("wow", "D-don’t wow me... wow yourself!"),
 ];
 fn new_cmd(name: &str, description: &str) -> CreateCommand {
@@ -145,7 +150,7 @@ fn timer_cmd(name: &str, description: &str) -> CreateCommand {
 }
 fn commands() -> Vec<CreateCommand> {
     let ping = new_cmd("ping", "ping le bot");
-    let mizuena = new_cmd("mizuena", "displays a random mizuena image").add_option(
+    let mizuena = new_cmd("mizuena", "displays a random mizuena image🤑").add_option(
         CreateCommandOption::new(
             CommandOptionType::Boolean,
             "nsfw",
@@ -155,15 +160,66 @@ fn commands() -> Vec<CreateCommand> {
     );
     let timer = timer_cmd("timer", "set a timer for smth");
     let reminder = timer_cmd("reminder", "set a timer for smth");
-    let rip = new_cmd("rip", "rip someone's pfp").add_option(
+    let rip = new_cmd("rip", "rip someone's pfp apart #brutal").add_option(
         CreateCommandOption::new(CommandOptionType::User, "user", "whose pfp to rip")
             .required(true),
     );
-    let explode = new_cmd("explode", "explode someone's pfp").add_option(
+    let explode = new_cmd("explode", "explode someone's pfp #brutal").add_option(
         CreateCommandOption::new(CommandOptionType::User, "user", "whose pfp to explode")
             .required(true),
     );
-    vec![ping, mizuena, timer, reminder, rip, explode]
+    let tomato = new_cmd("tomato", "throw tomatoes at someone's pfp").add_option(
+        CreateCommandOption::new(CommandOptionType::User, "user", "whose pfp to throw at")
+            .required(true),
+    );
+    let uses = new_cmd("uses", "how many commands and reactions i did");
+    vec![ping, mizuena, timer, reminder, rip, explode, tomato, uses]
+}
+const STATS_FILE: &str = "stats.txt";
+static STATS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[derive(Default)]
+struct Stats {
+    commands: u64,
+    reactions: u64,
+}
+fn load_stats() -> Stats {
+    let mut stats = Stats::default();
+    let Ok(text) = std::fs::read_to_string(STATS_FILE) else {
+        return stats;
+    };
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("commands=") {
+            stats.commands = value.trim().parse().unwrap_or(0);
+        } else if let Some(value) = line.strip_prefix("reactions=") {
+            stats.reactions = value.trim().parse().unwrap_or(0);
+        }
+    }
+    stats
+}
+fn update_stats(update: impl FnOnce(&mut Stats)) {
+    let _guard = STATS_LOCK.lock().unwrap();
+    let mut stats = load_stats();
+    update(&mut stats);
+    let text = format!(
+        "commands={}\nreactions={}\n",
+        stats.commands, stats.reactions
+    );
+    let _ = std::fs::write(STATS_FILE, text);
+}
+async fn handle_uses(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
+    let stats = load_stats();
+    let total = stats.commands + stats.reactions;
+    let msg = CreateInteractionResponseMessage::new()
+        .content(format!(
+            "commands used: {}\nreaction messages: {}\ntotal: {}",
+            stats.commands, stats.reactions, total
+        ))
+        .ephemeral(false);
+    command
+        .create_response(&ctx.http, CreateInteractionResponse::Message(msg))
+        .await
+        .unwrap();
+    Ok(())
 }
 async fn handle_ping(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
     let msg = CreateInteractionResponseMessage::new()
@@ -177,6 +233,8 @@ async fn handle_ping(ctx: &Context, command: &CommandInteraction) -> Result<(), 
 }
 #[derive(serde::Deserialize)]
 struct DanbooruPost {
+    id: Option<u64>,
+    source: Option<String>,
     file_url: Option<String>,
     large_file_url: Option<String>,
     file_ext: Option<String>,
@@ -208,7 +266,7 @@ async fn handle_mizuena(ctx: &Context, command: &CommandInteraction) -> Result<(
         .json()
         .await
         .unwrap();
-    let images: Vec<(String, String)> = posts
+    let images: Vec<(String, String, String)> = posts
         .into_iter()
         .filter_map(|post| {
             let ext = post.file_ext?;
@@ -216,7 +274,16 @@ async fn handle_mizuena(ctx: &Context, command: &CommandInteraction) -> Result<(
                 return None;
             }
             let url = post.large_file_url.or(post.file_url)?;
-            Some((url, ext))
+            let original = post
+                .source
+                .filter(|source| source.starts_with("http"))
+                .unwrap_or_else(|| {
+                    format!(
+                        "https://danbooru.donmai.us/posts/{}",
+                        post.id.unwrap_or(0)
+                    )
+                });
+            Some((url, ext, original))
         })
         .collect();
     if images.is_empty() {
@@ -229,7 +296,7 @@ async fn handle_mizuena(ctx: &Context, command: &CommandInteraction) -> Result<(
         .unwrap()
         .subsec_nanos() as usize
         % images.len();
-    let (url, ext) = &images[idx];
+    let (url, ext, original) = &images[idx];
     let bytes = client
         .get(url)
         .send()
@@ -239,7 +306,9 @@ async fn handle_mizuena(ctx: &Context, command: &CommandInteraction) -> Result<(
         .await
         .unwrap();
     let msg = EditInteractionResponse::new()
-        .content("here's the mizuena image you NEEDED :3")
+        .content(format!(
+            "here's the mizuena [image]({original}) you NEEDED :3"
+        ))
         .new_attachment(CreateAttachment::bytes(bytes, format!("mizuena.{ext}")));
     command.edit_response(&ctx.http, msg).await.unwrap();
     Ok(())
@@ -449,11 +518,41 @@ async fn handle_explode(ctx: &Context, command: &CommandInteraction) -> Result<(
     command.edit_response(&ctx.http, msg).await.unwrap();
     Ok(())
 }
+async fn handle_tomato(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
+    let user = command
+        .data
+        .options
+        .iter()
+        .find(|o| o.name == "user")
+        .and_then(|o| o.value.as_user_id())
+        .and_then(|id| command.data.resolved.users.get(&id))
+        .cloned()
+        .unwrap_or_else(|| command.user.clone());
+    command.defer(&ctx.http).await.unwrap();
+    let bytes = reqwest::get(user.static_face())
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let gif = tokio::task::spawn_blocking(move || render_tomato_gif(&bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let msg = EditInteractionResponse::new()
+        .content(format!("threw tomatoes at {}!! splat hehe :3", user.mention()))
+        .new_attachment(CreateAttachment::bytes(gif, "tomato.gif"));
+    command.edit_response(&ctx.http, msg).await.unwrap();
+    Ok(())
+}
 const EXPLOSION_GIF: &[u8] = include_bytes!("../assets/explosion.gif");
-fn decode_explosion_gif() -> Result<Vec<(Vec<u8>, u16)>, Box<dyn std::error::Error + Send + Sync>> {
+const TOMATO_GIF: &[u8] = include_bytes!("../assets/tomato-throw.gif");
+fn decode_gif(
+    bytes: &[u8],
+) -> Result<(u32, u32, Vec<(Vec<u8>, u16)>), Box<dyn std::error::Error + Send + Sync>> {
     let mut opts = gif::DecodeOptions::new();
     opts.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = opts.read_info(std::io::Cursor::new(EXPLOSION_GIF))?;
+    let mut decoder = opts.read_info(std::io::Cursor::new(bytes))?;
     let width = decoder.width() as usize;
     let height = decoder.height() as usize;
     let mut canvas = vec![0u8; width * height * 4];
@@ -517,7 +616,7 @@ fn decode_explosion_gif() -> Result<Vec<(Vec<u8>, u16)>, Box<dyn std::error::Err
             saved.unwrap_or_default(),
         ));
     }
-    Ok(frames)
+    Ok((width as u32, height as u32, frames))
 }
 fn render_explode_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     const W: u32 = 512;
@@ -538,7 +637,7 @@ fn render_explode_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Erro
         AVATAR,
         image::imageops::FilterType::Lanczos3,
     );
-    let explosion_frames = decode_explosion_gif().unwrap();
+    let (explosion_w, explosion_h, explosion_frames) = decode_gif(EXPLOSION_GIF).unwrap();
     let ax = (W - AVATAR) / 2;
     let ay = (H - AVATAR) / 2;
     let ex = (W as i32 - EXP_W as i32) / 2;
@@ -582,7 +681,7 @@ fn render_explode_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Erro
             draw_avatar(&mut pixels);
         }
         let expl = image::imageops::resize(
-            &image::RgbaImage::from_raw(142, 200, frame.clone()).unwrap(),
+            &image::RgbaImage::from_raw(explosion_w, explosion_h, frame.clone()).unwrap(),
             EXP_W,
             EXP_H,
             image::imageops::FilterType::Lanczos3,
@@ -635,6 +734,136 @@ fn render_explode_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Erro
             frame.delay = delay;
             // Clear each frame to transparency before the next one so the pfp
             // actually disappears instead of showing through transparent pixels.
+            frame.dispose = gif::DisposalMethod::Background;
+            encoder.write_frame(&frame)?;
+        }
+    }
+    Ok(out)
+}
+fn render_tomato_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    const W: u32 = 512;
+    const H: u32 = 512;
+    const AVATAR: u32 = 269;
+    const TOMATO_H: u32 = 512;
+    const TOMATO_W: u32 = 410;
+    const INTRO_FRAMES: u32 = 5;
+    const INTRO_DELAY: u16 = 10;
+    const PFP_GONE_AT: usize = 110;
+    let source = image::load_from_memory(avatar).unwrap().to_rgba8();
+    let avatar = image::imageops::resize(
+        &source,
+        AVATAR,
+        AVATAR,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let (src_w, src_h, tomato_frames) = decode_gif(TOMATO_GIF).unwrap();
+    let crop_left = src_w * 10 / 100;
+    let crop_right = src_w * 50 / 100;
+    let crop_top = src_h * 25 / 100;
+    let crop_bottom = src_h * 25 / 100;
+    let crop_w = src_w - crop_left - crop_right;
+    let crop_h = src_h - crop_top - crop_bottom;
+    let ax = (W - AVATAR) / 2;
+    let ay = (H - AVATAR) / 2;
+    let ex = (W as i32 - TOMATO_W as i32) / 2;
+    let ey = (H as i32 - TOMATO_H as i32) / 2;
+    let draw_avatar = |pixels: &mut [u8]| {
+        for y in 0..AVATAR {
+            for x in 0..AVATAR {
+                let p = avatar.get_pixel(x, y).0;
+                let di = (((ay + y) * W + ax + x) * 4) as usize;
+                if p[3] == 255 {
+                    pixels[di..di + 4].copy_from_slice(&p);
+                } else if p[3] > 0 {
+                    let a = p[3] as f32 / 255.0;
+                    let da = pixels[di + 3] as f32 / 255.0;
+                    let out_a = a + da * (1.0 - a);
+                    for c in 0..3 {
+                        pixels[di + c] = ((p[c] as f32 * a
+                            + pixels[di + c] as f32 * da * (1.0 - a))
+                            / out_a) as u8;
+                    }
+                    pixels[di + 3] = (out_a * 255.0) as u8;
+                } else {
+                    pixels[di..di + 4].fill(0);
+                }
+            }
+        }
+    };
+    let mut frames: Vec<(Vec<u8>, u16)> = Vec::new();
+    for _ in 0..INTRO_FRAMES {
+        let mut pixels = vec![0u8; (W * H * 4) as usize];
+        draw_avatar(&mut pixels);
+        frames.push((pixels, INTRO_DELAY));
+    }
+    for (i, (frame, delay)) in tomato_frames.iter().enumerate() {
+        let mut pixels = vec![0u8; (W * H * 4) as usize];
+        if i < PFP_GONE_AT {
+            draw_avatar(&mut pixels);
+        }
+        let src_frame = image::RgbaImage::from_raw(src_w, src_h, frame.clone()).unwrap();
+        let cropped = image::imageops::crop_imm(
+            &src_frame,
+            crop_left,
+            crop_top,
+            crop_w,
+            crop_h,
+        )
+        .to_image();
+        let tomato = image::imageops::resize(
+            &cropped,
+            TOMATO_W,
+            TOMATO_H,
+            image::imageops::FilterType::Lanczos3,
+        );
+        for y in 0..TOMATO_H {
+            for x in 0..TOMATO_W {
+                let px_x = ex + x as i32;
+                let px_y = ey + y as i32;
+                if px_x < 0 || px_y < 0 || px_x >= W as i32 || px_y >= H as i32 {
+                    continue;
+                }
+                let p = tomato.get_pixel(x, y).0;
+                if p[3] == 0 {
+                    continue;
+                }
+                let di = ((px_y as u32 * W + px_x as u32) * 4) as usize;
+                if p[3] == 255 || pixels[di + 3] == 0 {
+                    pixels[di] = p[0];
+                    pixels[di + 1] = p[1];
+                    pixels[di + 2] = p[2];
+                    pixels[di + 3] = p[3];
+                } else {
+                    let sa = p[3] as f32 / 255.0;
+                    let da = pixels[di + 3] as f32 / 255.0;
+                    let out_a = sa + da * (1.0 - sa);
+                    for c in 0..3 {
+                        pixels[di + c] = ((p[c] as f32 * sa
+                            + pixels[di + c] as f32 * da * (1.0 - sa))
+                            / out_a) as u8;
+                    }
+                    pixels[di + 3] = (out_a * 255.0) as u8;
+                }
+            }
+        }
+        for px in pixels.chunks_exact_mut(4) {
+            if px[3] < 128 {
+                px.fill(0);
+            } else {
+                px[3] = 255;
+            }
+        }
+        let faster_delay = (((i + 1) * *delay as usize * 2) / 3
+            - (i * *delay as usize * 2) / 3) as u16;
+        frames.push((pixels, faster_delay.max(1)));
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut out, W as u16, H as u16, &[])?;
+        encoder.set_repeat(gif::Repeat::Infinite)?;
+        for (mut pixels, delay) in frames {
+            let mut frame = gif::Frame::from_rgba_speed(W as u16, H as u16, &mut pixels, 10);
+            frame.delay = delay;
             frame.dispose = gif::DisposalMethod::Background;
             encoder.write_frame(&frame)?;
         }
