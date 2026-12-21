@@ -1,6 +1,8 @@
+use serenity::Error as SerenityError;
 use serenity::all::{
-    Client, Command, CommandOptionType, Context, CreateCommand, CreateCommandOption,
-    CreateInteractionResponse, CreateInteractionResponseMessage, EventHandler, GatewayIntents,
+    Client, Command, CommandInteraction, CommandOptionType, Context, CreateAttachment,
+    CreateCommand, CreateCommandOption, CreateInteractionResponse,
+    CreateInteractionResponseMessage, EditInteractionResponse, EventHandler, GatewayIntents,
     InstallationContext, Interaction, InteractionContext, Mentionable, Message, Ready,
 };
 struct Handler;
@@ -8,142 +10,55 @@ struct Handler;
 impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
         println!("Successfully logged in as {}!!", ready.user.name);
-        let timer = CreateCommand::new("timer")
-            .description("set a timer for smth")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::Integer,
-                    "seconds",
-                    "how many seconds (max 86400)",
-                )
-                .required(true)
-                .min_int_value(1)
-                .max_int_value(86_400),
-            )
-            .add_option(CreateCommandOption::new(
-                CommandOptionType::String,
-                "note",
-                "what is dis timer for",
-            ))
-            .integration_types(vec![InstallationContext::Guild, InstallationContext::User])
-            .contexts(vec![
-                InteractionContext::Guild,
-                InteractionContext::BotDm,
-                InteractionContext::PrivateChannel,
-
-            ]);
-        if let Err(e) = Command::set_global_commands(&ctx.http, vec![timer]).await {
-            eprintln!("Failed to register commands :< {e}");
-        }
+        Command::set_global_commands(&ctx.http, commands())
+            .await
+            .unwrap();
     }
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         let Interaction::Command(command) = interaction else {
             return;
         };
-        if command.data.name != "timer" {
-            return;
-        }
-        let mut seconds: Option<u64> = None;
-        let mut note = String::from("idk..");
-        for option in &command.data.options {
-            match option.name.as_str() {
-                "seconds" => seconds = option.value.as_i64().map(|v| v as u64),
-                "note" => note = option.value.as_str().unwrap_or("Timer").to_string(),
-                _=> {}
-            }
-        }
-        let Some(seconds) = seconds else {
-            let msg = CreateInteractionResponseMessage::new().content("I need a number of secondsssss :<");
-            let _ = command
-                .create_response(&ctx.http, CreateInteractionResponse::Message(msg.ephemeral(true)))
-                .await;
-            return;
+        let result = match command.data.name.as_str() {
+            "ping" => handle_ping(&ctx, &command).await,
+            "timer" | "reminder" => handle_timer(&ctx, &command).await,
+            "rip" => handle_rip(&ctx, &command).await,
+            "explode" => handle_explode(&ctx, &command).await,
+            _ => return,
         };
-        let ack = CreateInteractionResponseMessage::new()
-            .content(format!("Timer set for umm... {seconds} seconds!!! cause of {note}"))
-            .ephemeral(false);
-        if let Err(e) = command
-            .create_response(&ctx.http, CreateInteractionResponse::Message(ack))
-            .await
-        {
-            eprintln!("couldn't acknowledge interaction :< {e}");
-            return;
-        }
-         let channel_target = match command.guild_id {
-            Some(guild_id) if ctx.cache.guild(guild_id).is_some() => Some(command.channel_id),
-            _ => None,
-        };
-        let http = ctx.http.clone();
-        let user_id = command.user.id;
-        let text = format!(
-            "Time's up! {} you b-baka!! ur {note} is due",
-            command.user.mention()
-        );
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
-            let result = match channel_target {
-                Some(channel_id) => channel_id.say(&http, text).await.map(|_| ()),
-                None => match user_id.create_dm_channel(&http).await {
-                    Ok(dm) => dm.say(&http,text).await.map(|_| ()),
-                    Err(e) => Err(e),
-                },
-        
-            };
-            if let Err(e) = result {
-                eprintln!("couldn't deliver da timer message :< {e}")
-            }
-        });
+        result.unwrap();
     }
-    async fn message(&self, ctx: Context, msg: Message){
+    async fn message(&self, ctx: Context, msg: Message) {
         if msg.author.bot {
             return;
         }
         let content = msg.content.to_lowercase();
-
-        // True if the message contains `word` as a whole word (punctuation ignored).
         let has_word = |word: &str| {
             content
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|piece| piece == word)
         };
-
-        if has_word("demoncat") {
-            if let Err(e) = msg.channel_id.say(&ctx.http, "THE ONE AND ONLY! :3").await {
-                eprintln!("Couldn't send the message :< {e}");
-            }       
-        } else if has_word("xii") {
-            if let Err(e) = msg.channel_id.say(&ctx.http, "OMG THE GOAT XIII KYAAA THE BEST EVER NEVER TO BE REPLACED BY ANYONEEEE").await {
-                eprintln!("Couldn't send the message :< {e}");
-            }       
-        } else if has_word("fempid") {
-            if let Err(e) = msg.channel_id.say(&ctx.http, "AWWWHHH CUTE PUPPYYY *pet pet*").await {
-                eprintln!("Couldn't send the message :< {e}");
-            }       
-        } else if has_word("hi") {
-            if let Err(e) = msg.channel_id.say(&ctx.http, "HAIII HRUUU").await {
-                eprintln!("Couldn't send the message :< {e}");
-            }       
+        if let Some(reactor) = REACTORS.iter().find(|r| has_word(r.trigger)) {
+            let _ = msg.channel_id.say(&ctx.http, reactor.reply).await;
         }
 
         if msg.content == "$ping" {
-            if let Err(e) = msg.channel_id.say(&ctx.http, "PONG!!").await {
-                eprintln!("Couldn't send the message :< {e}");
-            }
+            let _ = msg.channel_id.say(&ctx.http, "PONG!!").await;
         }
-        if let Some(arg) = msg.content.strip_prefix("$timer ") {
+        if let Some(arg) = msg
+            .content
+            .strip_prefix("$timer ")
+            .or_else(|| msg.content.strip_prefix("$reminder "))
+        {
             let arg = arg.trim();
             let (duration_text, reminder) = match arg.split_once(' ') {
                 Some((duration, rest)) => (duration, rest.trim()),
                 None => (arg, ""),
             };
-            let Some(seconds,) = parse_duration(duration_text) else {
-                if let Err(e) = msg
+            let Some(seconds) = parse_duration(duration_text) else {
+                let _ = msg
                     .channel_id
                     .say(&ctx.http, "Usage: $timer 10s | 5m | 1h | smth smth")
-                    .await
-                {
-                    eprintln!("Couldn't send the message :< {e}");
-                }
+                    .await;
                 return;
             };
             let reminder_text = if reminder.is_empty() {
@@ -153,21 +68,16 @@ impl EventHandler for Handler {
             };
             let channel_id = msg.channel_id;
             let http = ctx.http.clone();
-            if let Err(e) = msg
+            let _ = msg
                 .channel_id
                 .say(&ctx.http, format!("Timer set for uhhhh... {seconds} seconds!! Cause ur forgetfu- i mean {reminder_text} :p"))
-                .await
-            {
-                eprintln!("Couldn't send the time message :< {e}");
-            }
+                .await;
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
-                if let Err(e) = channel_id
+                channel_id
                     .say(&http, format!("Time's up!... I SAID TIME'S UP!!! reminder: {seconds}s for {reminder_text}"))
                     .await
-                {
-                    eprintln!("Couldn't send the timer message :< {e}");
-                }
+                    .unwrap();
             });
         }
     }
@@ -175,19 +85,491 @@ impl EventHandler for Handler {
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
-    let token = std::env::var("DISCORD_TOKEN").expect("DISCORD_TOKEN not set");
-    let intents = GatewayIntents::GUILDS
-        | GatewayIntents::GUILD_MESSAGES
-        | GatewayIntents::MESSAGE_CONTENT;
+    let token = std::env::var("DISCORD_TOKEN").unwrap();
+    let intents =
+        GatewayIntents::GUILDS | GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT;
     let mut client = Client::builder(&token, intents)
         .event_handler(Handler)
         .await
-        .expect("failed to create client");
-    if let Err(e) = client.start().await {
-        eprintln!("Bot stopped with error :< {e}");
-    }
+        .unwrap();
+    client.start().await.unwrap();
 }
 
+struct Reactor {
+    trigger: &'static str,
+    reply: &'static str,
+}
+const fn new_reactor(trigger: &'static str, reply: &'static str) -> Reactor {
+    Reactor { trigger, reply }
+}
+const REACTORS: &[Reactor] = &[
+    new_reactor("hru", "I'M GREAT TY WBU?"),
+    new_reactor("demoncat", "THE ONE AND ONLY! :3"),
+    new_reactor(
+        "xii",
+        "OMG THE GOAT XIII KYAAA THE BEST EVER NEVER TO BE REPLACED BY ANYONEEEE",
+    ),
+    new_reactor("fempid", "AWWWHHH CUTE PUPPYYY *pet pet*"),
+    new_reactor("hi", "HAIII HRUUU"),
+    new_reactor("wow", "D-don’t wow me... wow yourself!"),
+];
+fn new_cmd(name: &str, description: &str) -> CreateCommand {
+    CreateCommand::new(name)
+        .description(description)
+        .integration_types(vec![InstallationContext::Guild, InstallationContext::User])
+        .contexts(vec![
+            InteractionContext::Guild,
+            InteractionContext::BotDm,
+            InteractionContext::PrivateChannel,
+        ])
+}
+fn timer_cmd(name: &str, description: &str) -> CreateCommand {
+    new_cmd(name, description)
+        .add_option(
+            CreateCommandOption::new(
+                CommandOptionType::Integer,
+                "seconds",
+                "how many seconds (max 86400)",
+            )
+            .required(true)
+            .min_int_value(1)
+            .max_int_value(86_400),
+        )
+        .add_option(CreateCommandOption::new(
+            CommandOptionType::String,
+            "note",
+            "what is dis timer for",
+        ))
+}
+fn commands() -> Vec<CreateCommand> {
+    let ping = new_cmd("ping", "ping le bot");
+    let timer = timer_cmd("timer", "set a timer for smth");
+    let reminder = timer_cmd("reminder", "set a timer for smth");
+    let rip = new_cmd("rip", "rip someone's pfp").add_option(
+        CreateCommandOption::new(CommandOptionType::User, "user", "whose pfp to rip")
+            .required(true),
+    );
+    let explode = new_cmd("explode", "explode someone's pfp").add_option(
+        CreateCommandOption::new(CommandOptionType::User, "user", "whose pfp to explode")
+            .required(true),
+    );
+    vec![ping, timer, reminder, rip, explode]
+}
+async fn handle_ping(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
+    let msg = CreateInteractionResponseMessage::new()
+        .content("H-hmph!! i'm here... i guess..")
+        .ephemeral(false);
+    command
+        .create_response(&ctx.http, CreateInteractionResponse::Message(msg))
+        .await
+        .unwrap();
+    Ok(())
+}
+async fn handle_timer(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
+    let mut seconds = 0u64;
+    let mut note = String::from("idk..");
+    for option in &command.data.options {
+        match option.name.as_str() {
+            "seconds" => seconds = option.value.as_i64().unwrap() as u64,
+            "note" => note = option.value.as_str().unwrap().to_string(),
+            _ => {}
+        }
+    }
+    let ack = CreateInteractionResponseMessage::new()
+        .content(format!(
+            "Timer set for umm... {seconds} seconds!!! cause of {note}"
+        ))
+        .ephemeral(false);
+    command
+        .create_response(&ctx.http, CreateInteractionResponse::Message(ack))
+        .await
+        .unwrap();
+    let channel_target = match command.guild_id {
+        Some(guild_id) if ctx.cache.guild(guild_id).is_some() => Some(command.channel_id),
+        _ => None,
+    };
+    let http = ctx.http.clone();
+    let user_id = command.user.id;
+    let text = format!(
+        "Time's up! {} you b-baka!! ur {note} is due",
+        command.user.mention()
+    );
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+        match channel_target {
+            Some(channel_id) => channel_id.say(&http, text).await.unwrap(),
+            None => user_id
+                .create_dm_channel(&http)
+                .await
+                .unwrap()
+                .say(&http, text)
+                .await
+                .unwrap(),
+        };
+    });
+    Ok(())
+}
+async fn handle_rip(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
+    let user = command
+        .data
+        .options
+        .iter()
+        .find(|o| o.name == "user")
+        .and_then(|o| o.value.as_user_id())
+        .and_then(|id| command.data.resolved.users.get(&id))
+        .cloned()
+        .unwrap_or_else(|| command.user.clone());
+    command.defer(&ctx.http).await.unwrap();
+    let bytes = reqwest::get(user.static_face())
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let gif = tokio::task::spawn_blocking(move || render_rip_gif(&bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let msg = EditInteractionResponse::new()
+        .content(format!("ripped {}'s pfp  bwehehehe :3", user.name))
+        .new_attachment(CreateAttachment::bytes(gif, "rip.gif"));
+    command.edit_response(&ctx.http, msg).await.unwrap();
+    Ok(())
+}
+fn render_rip_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    const W: u32 = 512;
+    const H: u32 = 512;
+    const AVATAR: u32 = 352;
+    const FRAMES: u32 = 24;
+    const MAX_GAP: f32 = 50.0;
+    const AMP: f32 = 34.0;
+    let source = image::load_from_memory(avatar).unwrap().to_rgba8();
+    let avatar = image::imageops::resize(
+        &source,
+        AVATAR,
+        AVATAR,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let half_w = AVATAR / 2;
+    let center_cut = AVATAR as f32 / 2.0 - 0.5;
+    let mut vertices = vec![(0.0f32, center_cut)];
+    for i in 0..10 {
+        let y = (i as f32 + 0.5) * AVATAR as f32 / 10.0;
+        let offset = if i % 2 == 0 { AMP } else { -AMP };
+        vertices.push((y, center_cut + offset));
+    }
+    vertices.push((AVATAR as f32, center_cut));
+    let mut cut = Vec::with_capacity(AVATAR as usize);
+    for row in 0..AVATAR as usize {
+        let y = row as f32;
+        let mut cut_x = center_cut;
+        for w in vertices.windows(2) {
+            let (y0, x0) = w[0];
+            let (y1, x1) = w[1];
+            if y >= y0 && y <= y1 {
+                cut_x = x0 + (x1 - x0) * ((y - y0) / (y1 - y0));
+                break;
+            }
+        }
+        cut.push(cut_x);
+    }
+    let render_half = |pixels: &mut [u8], cx: f32, cy: f32, angle: f32, is_left: bool| {
+        let cos = angle.cos();
+        let sin = angle.sin();
+        let hw = half_w as f32 / 2.0;
+        let hh = AVATAR as f32 / 2.0;
+        let hw_ext = hw + AMP + 2.0;
+        let ex = cos.abs() * hw_ext + sin.abs() * hh;
+        let ey = sin.abs() * hw_ext + cos.abs() * hh;
+        let x0 = (cx - ex).floor().max(0.0) as u32;
+        let x1 = (cx + ex).ceil().min(W as f32) as u32;
+        let y0 = (cy - ey).floor().max(0.0) as u32;
+        let y1 = (cy + ey).ceil().min(H as f32) as u32;
+        let center_x = if is_left { hw } else { hw + half_w as f32 };
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let u = cos * dx + sin * dy;
+                let v = -sin * dx + cos * dy;
+                let sx = u + center_x - 0.5;
+                let sy = v + hh - 0.5;
+                if sx < -0.5
+                    || sx > (AVATAR - 1) as f32 + 0.5
+                    || sy < -0.5
+                    || sy > (AVATAR - 1) as f32 + 0.5
+                {
+                    continue;
+                }
+                let row = sy.round().clamp(0.0, (AVATAR - 1) as f32) as usize;
+                let cut_x = cut[row];
+                if (is_left && sx >= cut_x) || (!is_left && sx < cut_x) {
+                    continue;
+                }
+                let sample_x = sx.clamp(0.0, (AVATAR - 1) as f32);
+                let sample_y = sy.clamp(0.0, (AVATAR - 1) as f32);
+                let Some(p) = image::imageops::interpolate_bilinear(&avatar, sample_x, sample_y)
+                else {
+                    continue;
+                };
+                let idx = ((y * W + x) * 4) as usize;
+                if p[3] == 255 {
+                    pixels[idx..idx + 4].copy_from_slice(&p.0);
+                } else {
+                    let a = p[3] as f32 / 255.0;
+                    for c in 0..3 {
+                        pixels[idx + c] =
+                            (p[c] as f32 * a + pixels[idx + c] as f32 * (1.0 - a)) as u8;
+                    }
+                    pixels[idx + 3] = 255;
+                }
+            }
+        }
+    };
+    let mut frames = Vec::with_capacity(FRAMES as usize);
+    let half_cx = (W - AVATAR) as f32 / 2.0 + half_w as f32 / 2.0;
+    let cy = H as f32 / 2.0;
+    for f in 0..FRAMES {
+        let t = f as f32 / (FRAMES - 1) as f32;
+        let eased = t * t * (3.0 - 2.0 * t);
+        let gap = eased * MAX_GAP;
+        let angle = eased * 10.0_f32.to_radians();
+        let mut pixels = [49u8, 51, 56, 255].repeat((W * H) as usize);
+        render_half(&mut pixels, half_cx - gap, cy, -angle, true);
+        render_half(&mut pixels, half_cx + half_w as f32 + gap, cy, angle, false);
+        frames.push(pixels);
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut out, W as u16, H as u16, &[])?;
+        encoder.set_repeat(gif::Repeat::Infinite)?;
+        for mut pixels in frames {
+            let mut frame = gif::Frame::from_rgba_speed(W as u16, H as u16, &mut pixels, 10);
+            frame.delay = 5;
+            encoder.write_frame(&frame)?;
+        }
+    }
+    Ok(out)
+}
+async fn handle_explode(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
+    let user = command
+        .data
+        .options
+        .iter()
+        .find(|o| o.name == "user")
+        .and_then(|o| o.value.as_user_id())
+        .and_then(|id| command.data.resolved.users.get(&id))
+        .cloned()
+        .unwrap_or_else(|| command.user.clone());
+    command.defer(&ctx.http).await.unwrap();
+    let bytes = reqwest::get(user.static_face())
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let gif = tokio::task::spawn_blocking(move || render_explode_gif(&bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let msg = EditInteractionResponse::new()
+        .content(format!("blew up {}!! kaboom heheheh :3", user.name))
+        .new_attachment(CreateAttachment::bytes(gif, "explode.gif"));
+    command.edit_response(&ctx.http, msg).await.unwrap();
+    Ok(())
+}
+const EXPLOSION_GIF: &[u8] = include_bytes!("../assets/explosion.gif");
+fn decode_explosion_gif() -> Result<Vec<(Vec<u8>, u16)>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut opts = gif::DecodeOptions::new();
+    opts.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = opts.read_info(std::io::Cursor::new(EXPLOSION_GIF))?;
+    let width = decoder.width() as usize;
+    let height = decoder.height() as usize;
+    let mut canvas = vec![0u8; width * height * 4];
+    let mut frames = Vec::new();
+    let mut prev: Option<((usize, usize, usize, usize), gif::DisposalMethod, Vec<u8>)> = None;
+    while let Some(frame) = decoder.read_next_frame()? {
+        if let Some((rect, dispose, saved)) = prev.take() {
+            match dispose {
+                gif::DisposalMethod::Background => {
+                    let (left, top, fw, fh) = rect;
+                    for y in top..(top + fh).min(height) {
+                        for x in left..(left + fw).min(width) {
+                            let di = (y * width + x) * 4;
+                            canvas[di..di + 4].fill(0);
+                        }
+                    }
+                }
+                gif::DisposalMethod::Previous => canvas = saved,
+                _ => {}
+            }
+        }
+        let saved = if frame.dispose == gif::DisposalMethod::Previous {
+            Some(canvas.clone())
+        } else {
+            None
+        };
+        let left = frame.left as usize;
+        let top = frame.top as usize;
+        let fw = frame.width as usize;
+        let fh = frame.height as usize;
+        for y in 0..fh {
+            for x in 0..fw {
+                let si = (y * fw + x) * 4;
+                let a = frame.buffer[si + 3];
+                if a == 0 || left + x >= width || top + y >= height {
+                    continue;
+                }
+                let di = ((top + y) * width + left + x) * 4;
+                if a == 255 {
+                    canvas[di..di + 4].copy_from_slice(&frame.buffer[si..si + 4]);
+                } else {
+                    let sa = a as f32 / 255.0;
+                    let da = canvas[di + 3] as f32 / 255.0;
+                    let out_a = sa + da * (1.0 - sa);
+                    if out_a > 0.0 {
+                        for c in 0..3 {
+                            canvas[di + c] = ((frame.buffer[si + c] as f32 * sa
+                                + canvas[di + c] as f32 * da * (1.0 - sa))
+                                / out_a) as u8;
+                        }
+                        canvas[di + 3] = (out_a * 255.0) as u8;
+                    }
+                }
+            }
+        }
+        let delay = if frame.delay == 0 { 10 } else { frame.delay };
+        frames.push((canvas.clone(), delay));
+        prev = Some((
+            (left, top, fw, fh),
+            frame.dispose,
+            saved.unwrap_or_default(),
+        ));
+    }
+    Ok(frames)
+}
+fn render_explode_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    const W: u32 = 512;
+    const H: u32 = 512;
+    const AVATAR: u32 = 269;
+    const EXP_H: u32 = 794;
+    const EXP_W: u32 = 564;
+    const INTRO_FRAMES: u32 = 5;
+    const INTRO_DELAY: u16 = 10;
+    // Skip the first smaller explosion and keep only the big second blast (frames 9..17).
+    const EXPLOSION_START_FRAME: usize = 9;
+    // The pfp disappears near the end of the big blast.
+    const PFP_GONE_AT: usize = 5;
+    let source = image::load_from_memory(avatar).unwrap().to_rgba8();
+    let avatar = image::imageops::resize(
+        &source,
+        AVATAR,
+        AVATAR,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let explosion_frames = decode_explosion_gif().unwrap();
+    let ax = (W - AVATAR) / 2;
+    let ay = (H - AVATAR) / 2;
+    let ex = (W as i32 - EXP_W as i32) / 2;
+    let ey = (H as i32 - EXP_H as i32) / 2;
+    let draw_avatar = |pixels: &mut [u8]| {
+        for y in 0..AVATAR {
+            for x in 0..AVATAR {
+                let p = avatar.get_pixel(x, y).0;
+                let di = (((ay + y) * W + ax + x) * 4) as usize;
+                if p[3] == 255 {
+                    pixels[di..di + 4].copy_from_slice(&p);
+                } else if p[3] > 0 {
+                    let a = p[3] as f32 / 255.0;
+                    let da = pixels[di + 3] as f32 / 255.0;
+                    let out_a = a + da * (1.0 - a);
+                    for c in 0..3 {
+                        pixels[di + c] = ((p[c] as f32 * a
+                            + pixels[di + c] as f32 * da * (1.0 - a))
+                            / out_a) as u8;
+                    }
+                    pixels[di + 3] = (out_a * 255.0) as u8;
+                } else {
+                    pixels[di..di + 4].fill(0);
+                }
+            }
+        }
+    };
+    let mut frames: Vec<(Vec<u8>, u16)> = Vec::new();
+    for _ in 0..INTRO_FRAMES {
+        let mut pixels = vec![0u8; (W * H * 4) as usize];
+        draw_avatar(&mut pixels);
+        frames.push((pixels, INTRO_DELAY));
+    }
+    for (i, (frame, delay)) in explosion_frames
+        .iter()
+        .skip(EXPLOSION_START_FRAME)
+        .enumerate()
+    {
+        let mut pixels = vec![0u8; (W * H * 4) as usize];
+        if i < PFP_GONE_AT {
+            draw_avatar(&mut pixels);
+        }
+        let expl = image::imageops::resize(
+            &image::RgbaImage::from_raw(142, 200, frame.clone()).unwrap(),
+            EXP_W,
+            EXP_H,
+            image::imageops::FilterType::Lanczos3,
+        );
+        for y in 0..EXP_H {
+            for x in 0..EXP_W {
+                let px_x = ex + x as i32;
+                let px_y = ey + y as i32;
+                if px_x < 0 || px_y < 0 || px_x >= W as i32 || px_y >= H as i32 {
+                    continue;
+                }
+                let p = expl.get_pixel(x, y).0;
+                if p[3] == 0 {
+                    continue;
+                }
+                let di = ((px_y as u32 * W + px_x as u32) * 4) as usize;
+                if p[3] == 255 || pixels[di + 3] == 0 {
+                    pixels[di] = p[0];
+                    pixels[di + 1] = p[1];
+                    pixels[di + 2] = p[2];
+                    pixels[di + 3] = p[3];
+                } else {
+                    let sa = p[3] as f32 / 255.0;
+                    let da = pixels[di + 3] as f32 / 255.0;
+                    let out_a = sa + da * (1.0 - sa);
+                    for c in 0..3 {
+                        pixels[di + c] = ((p[c] as f32 * sa
+                            + pixels[di + c] as f32 * da * (1.0 - sa))
+                            / out_a) as u8;
+                    }
+                    pixels[di + 3] = (out_a * 255.0) as u8;
+                }
+            }
+        }
+        for px in pixels.chunks_exact_mut(4) {
+            if px[3] < 128 {
+                px.fill(0);
+            } else {
+                px[3] = 255;
+            }
+        }
+        frames.push((pixels, *delay));
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut out, W as u16, H as u16, &[])?;
+        encoder.set_repeat(gif::Repeat::Infinite)?;
+        for (mut pixels, delay) in frames {
+            let mut frame = gif::Frame::from_rgba_speed(W as u16, H as u16, &mut pixels, 10);
+            frame.delay = delay;
+            // Clear each frame to transparency before the next one so the pfp
+            // actually disappears instead of showing through transparent pixels.
+            frame.dispose = gif::DisposalMethod::Background;
+            encoder.write_frame(&frame)?;
+        }
+    }
+    Ok(out)
+}
 fn parse_duration(text: &str) -> Option<u64> {
     if let Some(number) = text.strip_suffix('s') {
         number.parse::<u64>().ok()
@@ -199,3 +581,4 @@ fn parse_duration(text: &str) -> Option<u64> {
         None
     }
 }
+

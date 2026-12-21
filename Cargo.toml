@@ -5,5 +5,11 @@ edition = "2024"
 
 [dependencies]
 dotenvy = "0.15.7"
+gif = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serenity = "0.12"
 tokio = { version = "1", features = ["full"] }
+
+[profile.dev]
+opt-level = 2
