@@ -20,6 +20,7 @@ impl EventHandler for Handler {
         };
         let result = match command.data.name.as_str() {
             "ping" => handle_ping(&ctx, &command).await,
+            "mizuena" => handle_mizuena(&ctx, &command).await,
             "timer" | "reminder" => handle_timer(&ctx, &command).await,
             "rip" => handle_rip(&ctx, &command).await,
             "explode" => handle_explode(&ctx, &command).await,
@@ -104,6 +105,7 @@ const fn new_reactor(trigger: &'static str, reply: &'static str) -> Reactor {
 }
 const REACTORS: &[Reactor] = &[
     new_reactor("hru", "I'M GREAT TY WBU?"),
+    new_reactor("wbu", "I SAID I'M GREATT WBU?"),
     new_reactor("demoncat", "THE ONE AND ONLY! :3"),
     new_reactor(
         "xii",
@@ -143,6 +145,14 @@ fn timer_cmd(name: &str, description: &str) -> CreateCommand {
 }
 fn commands() -> Vec<CreateCommand> {
     let ping = new_cmd("ping", "ping le bot");
+    let mizuena = new_cmd("mizuena", "displays a random mizuena image").add_option(
+        CreateCommandOption::new(
+            CommandOptionType::Boolean,
+            "nsfw",
+            "allow nsfw images (default: sfw)",
+        )
+        .required(false),
+    );
     let timer = timer_cmd("timer", "set a timer for smth");
     let reminder = timer_cmd("reminder", "set a timer for smth");
     let rip = new_cmd("rip", "rip someone's pfp").add_option(
@@ -153,7 +163,7 @@ fn commands() -> Vec<CreateCommand> {
         CreateCommandOption::new(CommandOptionType::User, "user", "whose pfp to explode")
             .required(true),
     );
-    vec![ping, timer, reminder, rip, explode]
+    vec![ping, mizuena, timer, reminder, rip, explode]
 }
 async fn handle_ping(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
     let msg = CreateInteractionResponseMessage::new()
@@ -163,6 +173,75 @@ async fn handle_ping(ctx: &Context, command: &CommandInteraction) -> Result<(), 
         .create_response(&ctx.http, CreateInteractionResponse::Message(msg))
         .await
         .unwrap();
+    Ok(())
+}
+#[derive(serde::Deserialize)]
+struct DanbooruPost {
+    file_url: Option<String>,
+    large_file_url: Option<String>,
+    file_ext: Option<String>,
+}
+async fn handle_mizuena(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
+    let nsfw = command
+        .data
+        .options
+        .iter()
+        .find(|o| o.name == "nsfw")
+        .and_then(|o| o.value.as_bool())
+        .unwrap_or(false);
+    command.defer(&ctx.http).await.unwrap();
+    let tags = if nsfw {
+        "akiyama_mizuki shinonome_ena rating:explicit"
+    } else {
+        "akiyama_mizuki shinonome_ena rating:general"
+    };
+    let client = reqwest::Client::builder()
+        .user_agent("mizubot/0.1")
+        .build()
+        .unwrap();
+    let posts: Vec<DanbooruPost> = client
+        .get("https://danbooru.donmai.us/posts.json")
+        .query(&[("tags", tags), ("limit", "100")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let images: Vec<(String, String)> = posts
+        .into_iter()
+        .filter_map(|post| {
+            let ext = post.file_ext?;
+            if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp") {
+                return None;
+            }
+            let url = post.large_file_url.or(post.file_url)?;
+            Some((url, ext))
+        })
+        .collect();
+    if images.is_empty() {
+        let msg = EditInteractionResponse::new().content("couldn't find any mizuena images :<");
+        command.edit_response(&ctx.http, msg).await.unwrap();
+        return Ok(());
+    }
+    let idx = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos() as usize
+        % images.len();
+    let (url, ext) = &images[idx];
+    let bytes = client
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let msg = EditInteractionResponse::new()
+        .content("here's the mizuena image you NEEDED :3")
+        .new_attachment(CreateAttachment::bytes(bytes, format!("mizuena.{ext}")));
+    command.edit_response(&ctx.http, msg).await.unwrap();
     Ok(())
 }
 async fn handle_timer(ctx: &Context, command: &CommandInteraction) -> Result<(), SerenityError> {
@@ -231,7 +310,7 @@ async fn handle_rip(ctx: &Context, command: &CommandInteraction) -> Result<(), S
         .unwrap()
         .unwrap();
     let msg = EditInteractionResponse::new()
-        .content(format!("ripped {}'s pfp  bwehehehe :3", user.name))
+        .content(format!("ripped {}'s pfp  bwehehehe :3", user.mention()))
         .new_attachment(CreateAttachment::bytes(gif, "rip.gif"));
     command.edit_response(&ctx.http, msg).await.unwrap();
     Ok(())
@@ -313,16 +392,7 @@ fn render_rip_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + 
                     continue;
                 };
                 let idx = ((y * W + x) * 4) as usize;
-                if p[3] == 255 {
-                    pixels[idx..idx + 4].copy_from_slice(&p.0);
-                } else {
-                    let a = p[3] as f32 / 255.0;
-                    for c in 0..3 {
-                        pixels[idx + c] =
-                            (p[c] as f32 * a + pixels[idx + c] as f32 * (1.0 - a)) as u8;
-                    }
-                    pixels[idx + 3] = 255;
-                }
+                pixels[idx..idx + 4].copy_from_slice(&p.0);
             }
         }
     };
@@ -334,7 +404,7 @@ fn render_rip_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + 
         let eased = t * t * (3.0 - 2.0 * t);
         let gap = eased * MAX_GAP;
         let angle = eased * 10.0_f32.to_radians();
-        let mut pixels = [49u8, 51, 56, 255].repeat((W * H) as usize);
+        let mut pixels = vec![0u8; (W * H * 4) as usize];
         render_half(&mut pixels, half_cx - gap, cy, -angle, true);
         render_half(&mut pixels, half_cx + half_w as f32 + gap, cy, angle, false);
         frames.push(pixels);
@@ -346,6 +416,7 @@ fn render_rip_gif(avatar: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + 
         for mut pixels in frames {
             let mut frame = gif::Frame::from_rgba_speed(W as u16, H as u16, &mut pixels, 10);
             frame.delay = 5;
+            frame.dispose = gif::DisposalMethod::Background;
             encoder.write_frame(&frame)?;
         }
     }
@@ -373,7 +444,7 @@ async fn handle_explode(ctx: &Context, command: &CommandInteraction) -> Result<(
         .unwrap()
         .unwrap();
     let msg = EditInteractionResponse::new()
-        .content(format!("blew up {}!! kaboom heheheh :3", user.name))
+        .content(format!("blew up {}!! kaboom heheheh :3", user.mention()))
         .new_attachment(CreateAttachment::bytes(gif, "explode.gif"));
     command.edit_response(&ctx.http, msg).await.unwrap();
     Ok(())

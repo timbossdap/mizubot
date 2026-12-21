@@ -911,6 +911,7 @@ dependencies = [
  "gif",
  "image",
  "reqwest",
+ "serde",
  "serenity",
  "tokio",
 ]
